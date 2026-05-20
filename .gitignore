@@ -216,8 +216,47 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-data
-outputs
-envs
-third_party
-weights
+
+# -- repo-specific -----------------------------------------------------------
+
+# Local inputs / outputs / envs / fine-tuned weights — keep on disk, don't ship.
+# Anchored to repo root so they don't accidentally match third_party subdirs
+# named "data/" or "models/".
+/data/
+/outputs/
+/envs/
+/weights/
+
+# third_party/ — include scripts + install instructions, drop heavy artifacts.
+# Anything that's expensive to ship (weights, datasets, downloaded PLMs) or
+# would create a nested git repo gets excluded.
+
+# Never carry upstream .git directories
+third_party/**/.git/
+third_party/**/.git
+
+# macOS metadata bundled in zipped uploads
+**/__MACOSX/
+
+# TemStaPro: trained MLP heads + ProtTrans cache + supplementary data
+third_party/TemStaPro/ProtTrans/
+third_party/TemStaPro/models/*.pt
+third_party/TemStaPro/data/*.tsv
+third_party/TemStaPro/data/*.xlsx
+
+# NetSolP: ESM-12 ONNX models (keep the alphabet .pkl, which is tiny)
+third_party/NetSolP-1.0/PredictionServer/models/*.onnx
+
+# ToxinPred3: pickled ML model + bundled training data
+third_party/toxinpred3/model/*.pkl
+third_party/toxinpred3/model/*.pkl.zip
+third_party/toxinpred3/dataset/
+third_party/toxinpred3/Sequence_1
+
+# Generic safety net for model artifacts anywhere in the tree
+*.safetensors
+*.bin
+*.onnx
+*.pt
+*.pth
+*.ckpt
