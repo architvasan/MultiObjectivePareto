@@ -1,0 +1,25 @@
+# Core analysis (pareto math, scoring, plotting)
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+matplotlib>=3.7
+pymoo>=0.6
+requests>=2.28
+
+# Predictors (TemStaPro / NetSolP / safetensors / HF model loading)
+torch>=2.0
+transformers>=4.40,<5
+sentencepiece>=0.1.99
+protobuf>=3.20
+huggingface_hub>=0.20
+safetensors>=0.4
+onnxruntime>=1.16
+fair-esm>=2.0
+
+# DPO training (only needed for train_dpo)
+accelerate>=0.24
+wandb>=0.16
+tqdm>=4.65
+# deepspeed required by ProteinGLM remote modeling on GPU.
+# Skip on macOS for analysis-only workflows.
+# deepspeed>=0.12

@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pareto-pipeline"
+version = "0.1.0"
+description = "Probabilistic multi-objective Pareto analysis + DPO pair generation for peptide design."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Archit Vasan" },
+]
+
+# Runtime deps used by the core pareto + scoring + analysis scripts.
+# Optional groups (predictors, train) are listed in [project.optional-dependencies]
+# below so users can install only what they need.
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+    "pymoo>=0.6",
+    "requests>=2.28",
+]
+
+[project.optional-dependencies]
+# Heavy ML dependencies used by score_all + train_dpo (TemStaPro + NetSolP +
+# the DPO trainer). torch and transformers are downloaded on demand.
+predictors = [
+    "torch>=2.0",
+    "transformers>=4.40,<5",
+    "sentencepiece>=0.1.99",
+    "protobuf>=3.20",
+    "huggingface_hub>=0.20",
+    "safetensors>=0.4",
+    "onnxruntime>=1.16",
+    "fair-esm>=2.0",
+]
+train = [
+    "accelerate>=0.24",
+    "wandb>=0.16",
+    # deepspeed is required by ProteinGLM's remote modeling code on GPU.
+    # On macOS this is hard to install; CPU smoke tests can stub it out.
+    # "deepspeed>=0.12",
+    "tqdm>=4.65",
+]
+
+# Re-export the package's CLI entry points so `pip install -e .` gives you
+# the scripts on $PATH as well as `python -m pareto_pipeline.<script>`.
+[project.scripts]
+pareto-score-all      = "pareto_pipeline.score_all:main"
+pareto-analyze        = "pareto_pipeline.analyze_scored:main"
+pareto-expand-front   = "pareto_pipeline.expand_front:main"
+pareto-peel-shells    = "pareto_pipeline.peel_shells:main"
+pareto-plot-ranks     = "pareto_pipeline.plot_ranks:main"
+pareto-dpo-pairs      = "pareto_pipeline.dpo_pairs:main"
+pareto-train-dpo      = "pareto_pipeline.train_dpo:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
