@@ -22,6 +22,7 @@ scaffold residues don't contribute to the gradient.
 from __future__ import annotations
 
 import argparse
+import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -106,7 +107,10 @@ class DPOInstruct:
     def __init__(self, model, ref_model, tokenizer, device,
                  batch_size, epochs, beta, context_length, learning_rate,
                  fscheduler: bool = False, fprint: bool = False,
-                 indices: Optional[torch.Tensor] = None):
+                 indices: Optional[torch.Tensor] = None,
+                 checkpoint_dir: Optional[str] = None,
+                 save_every_n_steps: int = 200,
+                 keep_last_n: int = 0):
         self.model = model
         self.ref_model = ref_model
         self.tokenizer = tokenizer
@@ -125,6 +129,18 @@ class DPOInstruct:
         # Indices = token positions (already offset for [CLS]) where the
         # DPO loss is computed. None = full sequence.
         self.indices = indices
+
+        # Checkpointing: save every `save_every_n_steps` optimizer steps and
+        # at the end of each epoch under `checkpoint_dir`. If checkpoint_dir
+        # is None, no intermediate checkpoints are written.
+        self.checkpoint_dir = Path(checkpoint_dir) if checkpoint_dir else None
+        self.save_every_n_steps = save_every_n_steps
+        # keep_last_n applies independently to step- and epoch-tagged
+        # checkpoints so per-epoch milestones aren't evicted by the more
+        # frequent step saves. 0 = keep all.
+        self.keep_last_n = keep_last_n
+        self._step_ckpts: List[Path] = []
+        self._epoch_ckpts: List[Path] = []
 
     def batch_logits_labels(self, fmodel, preferred_tokenizable_batch,
                             unpreferred_tokenizable_batch):
@@ -245,6 +261,7 @@ class DPOInstruct:
         losst, rewardt = [], []
         loss_epoch, reward_epoch = [], []
 
+        global_step = 0
         for epoch in range(epochs):
             for step in range(steps):
                 pref_batch = tokenized_preferred[step * bs:(step + 1) * bs]
@@ -262,17 +279,40 @@ class DPOInstruct:
                     self.scheduler.step()
                 self.optimizer.zero_grad()
 
+                global_step += 1
+                if (self.checkpoint_dir is not None
+                        and self.save_every_n_steps > 0
+                        and global_step % self.save_every_n_steps == 0):
+                    self._save_checkpoint(f"step_{global_step}", self._step_ckpts)
+
             wandb.log({"loss_ep": loss.item(), "reward_ep": reward, "epoch": epoch})
             loss_epoch.append(float(np.mean(losst)))
             reward_epoch.append(float(np.mean(rewardt)))
 
+            if self.checkpoint_dir is not None:
+                self._save_checkpoint(f"epoch_{epoch}", self._epoch_ckpts)
+
         return losst, rewardt, loss_epoch, reward_epoch
+
+    def _save_checkpoint(self, tag: str, tracked: List[Path]) -> None:
+        """Save model weights to {checkpoint_dir}/{tag}/ and rotate `tracked`."""
+        out = self.checkpoint_dir / tag
+        out.mkdir(parents=True, exist_ok=True)
+        self.model.save_pretrained(str(out))
+        print(f"[checkpoint] saved {tag} -> {out}")
+        tracked.append(out)
+        if self.keep_last_n > 0:
+            while len(tracked) > self.keep_last_n:
+                old = tracked.pop(0)
+                shutil.rmtree(old, ignore_errors=True)
+                print(f"[checkpoint] rotated out {old.name}")
 
 
 # -- runner ------------------------------------------------------------------
 
 def run(model_id, pref_seqs, unpref_seqs, lr, beta, mbs, epochs, context,
-        best_model_path, indices=None, model_weights=None):
+        best_model_path, indices=None, model_weights=None,
+        checkpoint_dir=None, save_every_n_steps=200, keep_last_n=0):
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True, use_fast=True)
     model = AutoModelForMaskedLM.from_pretrained(model_id, trust_remote_code=True,
                                                  torch_dtype=torch.bfloat16)
@@ -300,7 +340,10 @@ def run(model_id, pref_seqs, unpref_seqs, lr, beta, mbs, epochs, context,
 
     dpo = DPOInstruct(model, ref_model, tokenizer, device,
                       mbs, epochs, beta, context, lr,
-                      fscheduler=True, indices=indices)
+                      fscheduler=True, indices=indices,
+                      checkpoint_dir=checkpoint_dir,
+                      save_every_n_steps=save_every_n_steps,
+                      keep_last_n=keep_last_n)
     losst, rewardt, loss_epoch, reward_epoch = dpo.train(pref_tok, unpref_tok)
     dpo.model.save_pretrained(best_model_path)
     return losst, rewardt, loss_epoch, reward_epoch
@@ -343,6 +386,21 @@ def main():
                     help="Cap on number of training pairs (after shuffling). "
                          "Useful for quick smoke tests.")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--checkpoint-dir", default=None,
+                    help="Directory for intermediate checkpoints. Saves are "
+                         "written to {checkpoint_dir}/step_{N}/ every "
+                         "--save-every-n-steps optimizer steps and to "
+                         "{checkpoint_dir}/epoch_{E}/ at the end of each "
+                         "epoch. Defaults to {output_weights}/checkpoints "
+                         "if not provided.")
+    ap.add_argument("--save-every-n-steps", type=int, default=200,
+                    help="Save a checkpoint every N optimizer steps "
+                         "(in addition to per-epoch saves). Set to 0 to "
+                         "disable step-based checkpointing.")
+    ap.add_argument("--keep-last-n", type=int, default=0,
+                    help="Retain only the last N step-checkpoints and the "
+                         "last N epoch-checkpoints (rotated independently). "
+                         "0 = keep all.")
     args = ap.parse_args()
 
     df = pd.read_csv(args.pairs_csv)
@@ -370,12 +428,19 @@ def main():
     print(f"Mutable positions: {len(indices)} of {seq_len} "
           f"({100*len(indices)/seq_len:.1f}%)")
 
+    checkpoint_dir = args.checkpoint_dir or str(
+        Path(args.output_weights) / "checkpoints"
+    )
+
     run(model_id=args.model_id,
         pref_seqs=pref_seqs, unpref_seqs=unpref_seqs,
         lr=args.lr, beta=args.beta,
         mbs=args.batch_size, epochs=args.epochs, context=args.context_length,
         best_model_path=args.output_weights,
-        indices=indices, model_weights=args.model_weights)
+        indices=indices, model_weights=args.model_weights,
+        checkpoint_dir=checkpoint_dir,
+        save_every_n_steps=args.save_every_n_steps,
+        keep_last_n=args.keep_last_n)
 
 
 if __name__ == "__main__":
