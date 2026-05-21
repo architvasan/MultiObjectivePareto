@@ -144,7 +144,20 @@ class DPOInstruct:
 
     def batch_logits_labels(self, fmodel, preferred_tokenizable_batch,
                             unpreferred_tokenizable_batch):
-        """Tokenize both batches and forward through model; return logits + labels."""
+        """Tokenize both batches, mask the mutable positions, forward.
+
+        Masking the mutable positions before the forward pass matches
+        generate_dpo.py inference: at the loss positions the model must
+        predict the true AA from the surrounding scaffold context, not
+        copy it from the input. Without this, the model trivially drives
+        log-prob of the input sequence up by attending to its own tokens,
+        the DPO loss collapses to ~0, and nothing about the masked-
+        prediction distribution actually moves — which is exactly what
+        the score-distribution diagnostic showed.
+
+        Labels are kept as the *unmasked* token ids so gather() targets
+        the true AA. self.indices is None → full-sequence MLM (no masking).
+        """
         preferred_tokens = self.tokenizer(
             preferred_tokenizable_batch,
             max_length=self.context_length,
@@ -158,18 +171,31 @@ class DPOInstruct:
             return_tensors="pt",
         )
 
+        preferred_labels = preferred_tokens["input_ids"].to(self.device)
+        unpreferred_labels = unpreferred_tokens["input_ids"].to(self.device)
+
+        pref_input_ids = preferred_labels.clone()
+        unpref_input_ids = unpreferred_labels.clone()
+        if self.indices is not None:
+            mask_id = self.tokenizer.mask_token_id
+            if mask_id is None:
+                raise RuntimeError(
+                    "Tokenizer has no mask_token_id; cannot mask mutable "
+                    "positions during DPO. Use an MLM tokenizer."
+                )
+            idx = self.indices.to(self.device)
+            pref_input_ids[:, idx] = mask_id
+            unpref_input_ids[:, idx] = mask_id
+
         preferred_logits = fmodel(
-            preferred_tokens["input_ids"].to(self.device),
+            pref_input_ids,
             attention_mask=preferred_tokens["attention_mask"].to(self.device),
         ).logits
 
         unpreferred_logits = fmodel(
-            unpreferred_tokens["input_ids"].to(self.device),
+            unpref_input_ids,
             attention_mask=unpreferred_tokens["attention_mask"].to(self.device),
         ).logits
-
-        preferred_labels = preferred_tokens["input_ids"].to(self.device)
-        unpreferred_labels = unpreferred_tokens["input_ids"].to(self.device)
 
         if self.fprint:
             print(f"preferred logits dtype: {preferred_logits.dtype}")
@@ -178,13 +204,17 @@ class DPOInstruct:
         return preferred_logits, unpreferred_logits, preferred_labels, unpreferred_labels
 
     def batch_seq_logprobs(self, logits, labels):
-        """Sequence log-prob restricted to self.indices (if set)."""
-        logits = logits[:, :-1, :]  # drop last position (matches original)
+        """Sequence log-prob restricted to self.indices (if set).
+
+        MLM convention: logits at position i predict the token at position i
+        (no causal shift). The previous `logits[:, :-1]` + `labels[:, 1:]`
+        was a causal-LM idiom that misaligned the targets here.
+        """
         if self.indices is not None:
             logits = logits[:, self.indices, :]
             labels = labels[:, self.indices].clone()
         else:
-            labels = labels[:, 1:].clone()
+            labels = labels.clone()
 
         logits_logsoftmax = logits.log_softmax(-1)
         loss_mask = labels != self.tokenizer.pad_token_id
@@ -378,7 +408,10 @@ def main():
                          "are shifted by this to index into the tokenized "
                          "sequence.")
     ap.add_argument("--lr", type=float, default=1e-6)
-    ap.add_argument("--beta", type=float, default=0.9)
+    ap.add_argument("--beta", type=float, default=0.1,
+                    help="DPO KL coefficient. Standard DPO is 0.1; higher "
+                         "(β=0.9) makes loss collapse fast without moving "
+                         "the masked-prediction distribution meaningfully.")
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--context-length", type=int, default=256)
