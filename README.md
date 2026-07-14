@@ -71,13 +71,77 @@ pip install deepspeed   # GPU machines only
 ```
 
 The three external predictor repos and the toxinpred3 sklearn env are
-expected at the paths shown above. They were set up once with:
+expected at the paths shown above. The wrapper *code* is vendored in
+`third_party/`, but the heavy artifacts (language-model weights, ONNX
+ensembles, model pickles, datasets) are `.gitignore`d and must be
+downloaded — see the next section.
+
+## Downloading the models
+
+A fresh clone contains every predictor's wrapper code but **none** of the
+weights. Download them per-tool into the exact target paths below; the
+predictor wrappers hard-code these locations.
+
+### Tm — TemStaPro (`third_party/TemStaPro/`)
+
+Two pieces: the trained MLP heads (ship with the upstream repo) and the
+ProtT5 language model (downloaded from HuggingFace).
 
 ```bash
-git clone https://github.com/ievapudz/TemStaPro third_party/TemStaPro
-# NetSolP ESM12 ONNX models — see third_party/NetSolP-1.0/PredictionServer/
-# ToxinPred3 — clone + create envs/toxinpred3 with sklearn==1.0.2
+# 1. MLP head checkpoints → third_party/TemStaPro/models/*.pt  (~40 files, ~140 MB)
+#    These come bundled in the upstream repo; re-clone if you don't have them.
+git clone https://github.com/ievapudz/TemStaPro /tmp/TemStaPro_upstream
+cp /tmp/TemStaPro_upstream/models/*.pt third_party/TemStaPro/models/
+#    (or clone directly into third_party/TemStaPro if you don't have it yet;
+#     mirror on Zenodo: https://doi.org/10.5281/zenodo.7743637)
+
+# 2. ProtT5-XL encoder → third_party/TemStaPro/ProtTrans/  (model.safetensors ~4.8 GB)
+pip install -U "huggingface_hub[cli]"
+huggingface-cli download Rostlab/prot_t5_xl_half_uniref50-enc \
+    --local-dir third_party/TemStaPro/ProtTrans
 ```
+
+The wrapper invokes `temstapro -d third_party/TemStaPro/ProtTrans`, so the
+config/tokenizer/`model.safetensors` must sit directly in `ProtTrans/`.
+
+### solubility — NetSolP (`third_party/NetSolP-1.0/PredictionServer/models/`)
+
+The 5-fold ESM-12 quantized ONNX ensemble (~88 MB each, ~445 MB total).
+Grab them from the DTU NetSolP-1.0 webserver **Downloads** tab
+(<https://services.healthtech.dtu.dk/services/NetSolP-1.0/>) and drop the
+five files into `models/`:
+
+```
+third_party/NetSolP-1.0/PredictionServer/models/
+├── ESM12_alphabet.pkl                    # tiny, already committed
+├── Solubility_ESM12_0_quantized.onnx
+├── Solubility_ESM12_1_quantized.onnx
+├── Solubility_ESM12_2_quantized.onnx
+├── Solubility_ESM12_3_quantized.onnx
+└── Solubility_ESM12_4_quantized.onnx
+```
+
+Filenames must follow `{PREDICTION_TYPE}_{MODEL_TYPE}_{fold}_quantized.onnx`
+(the wrapper defaults to `MODEL_TYPE=ESM12`, `PREDICTION_TYPE=S`).
+
+### non_toxicity — ToxinPred3 (`third_party/toxinpred3/`)
+
+The model pickle plus a dedicated sklearn 1.0.2 conda env (the pickle was
+serialized under that version and won't unpickle on others).
+
+```bash
+# 1. Model pickle → third_party/toxinpred3/model/toxinpred3.0_model.pkl  (~52 MB)
+#    Download toxinpred3.0_model.pkl.zip from the standalone download page:
+#    https://webs.iiitd.edu.in/raghava/toxinpred3/stand.html
+cd third_party/toxinpred3/model && unzip toxinpred3.0_model.pkl.zip && cd -
+
+# 2. sklearn 1.0.2 env → envs/toxinpred3/
+conda create -p envs/toxinpred3 python=3.10 -y
+conda run -p envs/toxinpred3 pip install scikit-learn==1.0.2 pandas numpy
+```
+
+`blastp` (`ncbi-blast-2.2.29+`) is only needed for the hybrid model
+(`-m 2`); the wrapper defaults to `model=1` (ML-only), which needs no BLAST.
 
 ## Workflow
 
